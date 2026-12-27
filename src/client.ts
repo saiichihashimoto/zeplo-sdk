@@ -37,6 +37,34 @@ type CommonOptions = {
       };
 };
 
+const waitForDevServer = async (
+  apiUrl: string,
+  signal = AbortSignal.timeout(10_000)
+): Promise<void> => {
+  signal.throwIfAborted();
+
+  try {
+    // The CLI serves its metadata at the root, without queueing a job.
+    const response = await fetch(apiUrl, {
+      cache: "no-store",
+      credentials: "omit",
+      method: "HEAD",
+      signal,
+    });
+    if (response.ok) {
+      return;
+    }
+  } catch {
+    // Connection failures are expected until the server starts listening.
+    signal.throwIfAborted();
+  }
+
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 250);
+  });
+  await waitForDevServer(apiUrl, signal);
+};
+
 export const ZeploClient = <Payload>({
   handler,
   route,
@@ -98,7 +126,7 @@ export const ZeploClient = <Payload>({
     /**
      * - `production`: Calling `zeplo.to` as expected.
      * - `direct`: The easiest way to run Zeplo in your development environment is to simply remove the zeplo.to/ prefix based on an environment variable. This approach has the advantage that in development, errors are thrown directly which can lead to easier debugging 🙌.
-     * - `dev-server`: Calls `localhost:4747` for use with {@link https://zeplo.io/docs/cli `zeplo dev`}, a local dev server that can be used during development. It implements the {@link https://zeplo.io/docs same API} as zeplo.to.
+     * - `dev-server`: Waits up to 10 seconds for {@link https://zeplo.io/docs/cli `zeplo dev`} (default `localhost:4747`) before submitting a job. Only the readiness check is retried.
      */
     mode?: "dev-server" | "direct" | "production";
     /**
@@ -163,6 +191,10 @@ export const ZeploClient = <Payload>({
       const url = `${[apiUrl, baseUrl].filter(Boolean).join("/")}/${route}`;
 
       const stringifiedPayload = serializer.stringify(payload);
+
+      if (mode === "dev-server") {
+        await waitForDevServer(apiUrl);
+      }
 
       const res = await fetch(
         `${url}?${new URLSearchParams({
