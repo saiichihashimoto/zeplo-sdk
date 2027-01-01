@@ -51,7 +51,11 @@ describe("next-pages", () => {
 
     fetchSpy = jest
       .spyOn(global, "fetch")
-      .mockImplementation(async (input, { body } = {}) => {
+      .mockImplementation(async (input, { body, method } = {}) => {
+        if (method === "HEAD") {
+          return new Response();
+        }
+
         if (fetchResponse.status < 400) {
           later = (async () => {
             await new Promise((resolve) => {

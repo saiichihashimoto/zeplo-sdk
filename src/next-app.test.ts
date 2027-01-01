@@ -21,6 +21,7 @@ jest.mock<typeof import("uuid")>(
 
 describe("next-app", () => {
   const oldEnv = process.env;
+  const startTime = Date.now();
   let fetchResponse: Response;
   let queueResponse: NextResponse | undefined;
   let fetchSpy: SpiedFunction<typeof global.fetch>;
@@ -45,7 +46,11 @@ describe("next-app", () => {
 
     fetchSpy = jest
       .spyOn(global, "fetch")
-      .mockImplementation(async (input, { body } = {}) => {
+      .mockImplementation(async (input, { body, method } = {}) => {
+        if (method === "HEAD") {
+          return new Response();
+        }
+
         if (fetchResponse.status < 400) {
           later = (async () => {
             await new Promise((resolve) => {
@@ -70,6 +75,7 @@ describe("next-app", () => {
 
   afterEach(() => {
     process.env = oldEnv;
+    jest.setSystemTime(startTime);
   });
 
   it("successfully calls endpoint eventually", async () => {
@@ -79,6 +85,7 @@ describe("next-app", () => {
       id: "foo",
     });
 
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith(
       "https://zeplo.to/route?_env=test",
       expect.objectContaining({
@@ -411,10 +418,107 @@ describe("next-app", () => {
     jest.runAllTicks();
     await later;
 
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      "http://localhost:4747",
+      expect.objectContaining({ method: "HEAD" })
+    );
     expect(fetchSpy).toHaveBeenCalledWith(
       "http://localhost:4747/route?_env=test",
       expect.anything()
     );
+  });
+
+  it("waits for the configured dev server before posting the job once", async () => {
+    const apiUrl = "http://localhost:5050";
+    const timeout = jest.spyOn(AbortSignal, "timeout");
+    queue = Queue("route", handler, {
+      apiUrl,
+      headers: { "X-Custom": "job-only" },
+      mode: "dev-server",
+      token: "job-token",
+    });
+    fetchSpy
+      .mockRejectedValueOnce(new TypeError("Connection refused"))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response());
+
+    await Promise.all([
+      expect(queue.enqueue({ foo: "bar" })).resolves.toStrictEqual({
+        id: "foo",
+      }),
+      jest.advanceTimersByTimeAsync(500),
+    ]);
+    await later;
+
+    const ping = {
+      cache: "no-store",
+      credentials: "omit",
+      method: "HEAD",
+      signal: expect.any(AbortSignal),
+    };
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls).toStrictEqual([
+      [apiUrl, ping],
+      [apiUrl, ping],
+      [apiUrl, ping],
+      [
+        `${apiUrl}/route?_env=test`,
+        expect.objectContaining({
+          headers: { "X-Custom": "job-only", "X-Zeplo-Token": "job-token" },
+          method: "POST",
+        }),
+      ],
+    ]);
+  });
+
+  it("does not post a job if the dev server never starts", async () => {
+    const controller = new AbortController();
+    const timeout = jest
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(controller.signal);
+    queue = Queue("route", handler, { mode: "dev-server" });
+    fetchSpy.mockRejectedValue(new TypeError("Connection refused"));
+
+    const pending = queue.enqueue({ foo: "bar" });
+    controller.abort(new Error("Timed out"));
+    await expect(pending).rejects.toThrow("Timed out");
+
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://localhost:4747",
+      expect.objectContaining({ method: "HEAD" })
+    );
+  });
+
+  it("does not post a job if the timeout expires between checks", async () => {
+    const controller = new AbortController();
+    jest.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    queue = Queue("route", handler, { mode: "dev-server" });
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    setTimeout(() => controller.abort(new Error("Timed out")), 100);
+    await Promise.all([
+      expect(queue.enqueue({ foo: "bar" })).rejects.toThrow("Timed out"),
+      jest.advanceTimersByTimeAsync(250),
+    ]);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a failed POST once the dev server is ready", async () => {
+    queue = Queue("route", handler, { mode: "dev-server" });
+    fetchSpy.mockImplementation(async (input, { method } = {}) => {
+      if (method === "HEAD") {
+        return new Response();
+      }
+      throw new TypeError("POST failed");
+    });
+
+    await expect(queue.enqueue({ foo: "bar" })).rejects.toThrow("POST failed");
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it("removes apiUrl with mode=direct", async () => {
@@ -425,6 +529,7 @@ describe("next-app", () => {
     jest.runAllTicks();
     await later;
 
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith(
       "/route?_env=test",
       expect.anything()
