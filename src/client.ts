@@ -37,32 +37,34 @@ type CommonOptions = {
       };
 };
 
-const waitForDevServer = async (
-  apiUrl: string,
-  signal = AbortSignal.timeout(10_000)
-): Promise<void> => {
-  signal.throwIfAborted();
+const waitForDevServer = async (apiUrl: string): Promise<void> => {
+  const signal = AbortSignal.timeout(10_000);
 
-  try {
-    // The CLI serves its metadata at the root, without queueing a job.
-    const response = await fetch(apiUrl, {
-      cache: "no-store",
-      credentials: "omit",
-      method: "HEAD",
-      signal,
-    });
-    if (response.ok) {
-      return;
+  /* eslint-disable fp/no-loops, no-await-in-loop -- Poll one request at a time under a single deadline. */
+  while (!signal.aborted) {
+    try {
+      // The CLI serves its metadata at the root, without queueing a job.
+      const response = await fetch(apiUrl, {
+        cache: "no-store",
+        credentials: "omit",
+        method: "HEAD",
+        signal,
+      });
+      if (response.ok) {
+        return;
+      }
+    } catch {
+      // Connection failures are expected until the server starts listening.
+      signal.throwIfAborted();
     }
-  } catch {
-    // Connection failures are expected until the server starts listening.
-    signal.throwIfAborted();
-  }
 
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 250);
-  });
-  await waitForDevServer(apiUrl, signal);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 250);
+    });
+  }
+  /* eslint-enable fp/no-loops, no-await-in-loop */
+
+  signal.throwIfAborted();
 };
 
 export const ZeploClient = <Payload>({

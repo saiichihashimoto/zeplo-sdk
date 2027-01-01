@@ -492,6 +492,21 @@ describe("next-app", () => {
     );
   });
 
+  it("does not post a job if the timeout expires between checks", async () => {
+    const controller = new AbortController();
+    jest.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    queue = Queue("route", handler, { mode: "dev-server" });
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    setTimeout(() => controller.abort(new Error("Timed out")), 100);
+    await Promise.all([
+      expect(queue.enqueue({ foo: "bar" })).rejects.toThrow("Timed out"),
+      jest.advanceTimersByTimeAsync(250),
+    ]);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry a failed POST once the dev server is ready", async () => {
     queue = Queue("route", handler, { mode: "dev-server" });
     fetchSpy.mockImplementation(async (input, { method } = {}) => {
